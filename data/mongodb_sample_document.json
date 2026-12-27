@@ -1,0 +1,70 @@
+{
+  "_note": "Representative MOCK MongoDB documents matching backend/app/repositories/mongo_repository.py collections and indexes.",
+  "call_transcripts": {
+    "call_id": "call-demo-1001",
+    "visit_id": 1,
+    "customer_id": 1,
+    "language": "hi",
+    "messages": [
+      {
+        "role": "agent",
+        "text": "नमस्ते! हम कल निर्धारित आपके उपकरण की मरम्मत के विज़िट की पुष्टि के लिए कॉल कर रहे हैं। पुष्टि के लिए 1, रद्द करने के लिए 2, या समय बदलने के लिए 3 दबाएँ।",
+        "timestamp": "2026-12-28T03:00:00Z"
+      },
+      {
+        "role": "customer",
+        "text": "3",
+        "timestamp": "2026-12-28T03:00:05Z"
+      },
+      {
+        "role": "customer",
+        "text": "कल 14:00-16:00 ठीक रहेगा, वॉशिंग मशीन से पानी लीक हो रहा है। पता: 12 रोज़वुड लेन, SBI बैंक के पास।",
+        "timestamp": "2026-12-28T03:00:22Z"
+      }
+    ],
+    "created_at": "2026-12-28T03:00:00Z",
+    "updated_at": "2026-12-28T03:00:22Z"
+  },
+  "extracted_details": {
+    "call_id": "call-demo-1001",
+    "visit_id": 1,
+    "language": "hi",
+    "source": "offline_fallback_or_gemini",
+    "raw_text": "कल 14:00-16:00 ठीक रहेगा, वॉशिंग मशीन से पानी लीक हो रहा है। पता: 12 रोज़वुड लेन, SBI बैंक के पास।",
+    "extracted": {
+      "appliance_type": "washing_machine",
+      "problem": "water_leakage",
+      "preferred_slot": "14:00-16:00",
+      "address": "12 Rosewood Lane",
+      "landmark": "Near SBI Bank",
+      "urgency": "normal",
+      "ambiguous_time": false
+    },
+    "validation_status": "valid",
+    "missing_fields": [],
+    "created_at": "2026-12-28T03:00:23Z"
+  },
+  "agent_decisions": {
+    "call_id": "call-demo-1001",
+    "visit_id": 1,
+    "agent": "decision_agent",
+    "outcome": "rescheduled",
+    "reason": "Moved visit SS-1001 to Rohan Verma on 14:00-16:00 and freed previous slot.",
+    "details": {
+      "old_slot": "09:00-11:00",
+      "new_slot": "14:00-16:00",
+      "technician": "Rohan Verma",
+      "promoted_waiting_customer": "Pooja Sharma"
+    },
+    "created_at": "2026-12-28T03:00:24Z"
+  },
+  "escalations": {
+    "call_id": "call-demo-1006",
+    "visit_id": 6,
+    "reason_category": "safety_urgent",
+    "severity": "high",
+    "summary": "Customer reported burning smell from refrigerator. Flagged for immediate human review; not auto-scheduled.",
+    "status": "open",
+    "created_at": "2026-12-28T03:05:00Z"
+  }
+}

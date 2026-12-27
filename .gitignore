@@ -1,0 +1,24 @@
+.env
+.streamlit/secrets.toml
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.db
+*.sqlite*
+*.wav
+*.mp3
+.DS_Store
+frontend/node_modules/
+frontend/dist/
+data/chroma/
+backend/.pytest_cache/
+
+# Generated TypeScript build cache
+*.tsbuildinfo
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example

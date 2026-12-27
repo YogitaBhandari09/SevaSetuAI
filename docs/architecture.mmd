@@ -1,0 +1,27 @@
+flowchart TD
+    UI["React + Vite Operations Dashboard (frontend/src/main.tsx)"]
+    API["FastAPI Backend (backend/app/main.py + api/sevasetu.py)"]
+    Graph["LangGraph Workflow (backend/app/agent/graph.py)"]
+
+    CallAgent["1. Calling Agent (keypress / no-answer / correction / opt-out)"]
+    DetailAgent["2. Detail Collection Agent (LangChain + Gemini / offline fallback)"]
+    Validation["Deterministic Validation & Safety Rules"]
+    DecisionAgent["3. Decision & Scheduling Agent (Python rules + slot locks)"]
+
+    RAG["RepairKnowledgeIndex (knowledge_base/ + optional ChromaDB)"]
+    PG[("PostgreSQL (SQLAlchemy; SQLite dev fallback)")]
+    Mongo[("MongoDB (pymongo documentary store)")]
+    LS["LangSmith Tracing (optional via LANGSMITH_API_KEY)"]
+
+    UI -->|"HTTP JSON / Audio Upload"| API
+    API --> Graph
+    Graph --> CallAgent
+    CallAgent -->|"needs details / correction"| DetailAgent
+    CallAgent -->|"confirm / cancel / opt-out / no-answer"| DecisionAgent
+    DetailAgent --> Validation
+    Validation -->|"FAQ / price query"| RAG
+    Validation -->|"safety urgent / conflict / invalid"| DecisionAgent
+    Validation -->|"valid structured details"| DecisionAgent
+    DecisionAgent --> PG
+    Graph --> Mongo
+    Graph -.->|"when configured"| LS

@@ -1,0 +1,11 @@
+{
+  "supported_appliances": {
+    "washing_machine": ["water_leakage", "drum_not_spinning", "not_starting", "noisy_operation"],
+    "refrigerator": ["not_cooling", "water_leakage", "noisy_operation"],
+    "air_conditioner": ["not_cooling", "water_dripping", "noisy_operation"],
+    "microwave": ["not_heating", "display_error", "door_not_closing"]
+  },
+  "repair_windows": ["09:00-11:00", "11:00-13:00", "14:00-16:00", "16:00-18:00"],
+  "languages": ["en", "hi"],
+  "demo_notice": "All prices and customer data are MOCK demo values."
+}
