@@ -2,7 +2,69 @@
 
 Last updated: 2026-12-28
 
-> All changes remain uncommitted in the working tree. No `.git` history, remotes, or branches were modified, and no commits, pushes, or deployments were performed.
+> **Current voice/UI pass:** the working tree has uncommitted changes for the microphone/audio
+> pipeline and product UI redesign described in the section below. Git history contains two
+> earlier commits (`4285f28` initial, `a2be8a1` MongoDB recursion fix); no commits, pushes, or
+> deployments were performed for this pass. Earlier historical notes in this file are retained
+> for audit context.
+
+## Latest pass (uncommitted): voice pipeline + product UI
+
+- **Backend audio handling** (`backend/app/services/audio_validation.py`,
+  `backend/app/services/gemini_service.py`, `backend/app/services/runtime_status.py`,
+  `backend/app/api/sevasetu.py`, `backend/app/ai/llm.py`, `backend/app/main.py`):
+  - Added `audio/m4a`, `audio/x-m4a`, `audio/aac`, `audio/wave` handling; browser MIME aliases
+    normalize to canonical Gemini types (`audio/mp4` → `audio/m4a`, `audio/x-wav` → `audio/wav`).
+  - Audio uploads are read in bounded 1 MB chunks and rejected early above `MAX_AUDIO_BYTES`;
+    validation errors are stage-specific (`413` too large, `415` unsupported format, `400` too
+    short/invalid content).
+  - Added `POST /api/simulation/transcribe` (recognized text only) while keeping
+    `POST /api/simulation/audio` compatible. Both route text through the existing LangGraph
+    workflow and preserve the call language.
+  - Gemini transcription errors map distinctly (`503` not configured/temporary outage, `429`
+    quota, `504` timeout, `422` empty transcript, `502` provider failure); raw audio is not
+    logged or persisted, and temporary upload files are deleted.
+  - Gemini runtime status is tracked separately from configuration and exposed via health and
+    dashboard fields; MongoDB reachability is reported separately from configuration and
+    `get_escalations()` is skipped when unreachable.
+  - CORS allowlist includes the production Vercel origin (`https://seva-setu-ai-plum.vercel.app`),
+    `FRONTEND_URL`, and localhost dev origins for JSON and multipart audio.
+- **Frontend voice + product UI** (`frontend/src/audioPipeline.js`, `audioErrors.js`,
+  `apiConfig.js`, `main.tsx`, `styles.css`):
+  - Runtime support checks for secure context, `getUserMedia`, and `MediaRecorder`; ordered MIME
+    selection for Chromium/Firefox/Safari; direct raw upload for supported formats with WAV only
+    as fallback; 60-second max, minimum duration, size checks; guaranteed track/timer cleanup.
+  - Voice stages displayed (Ready, Recording, Uploading, Transcribing, Processing,
+    Completed/Error) with elapsed timer; recognized Hindi/English transcript card shown before
+    the agent response; stage-specific error messages; duplicate submit/record guards; no fake
+    transcript on failure.
+  - Product identity updated to **SevaSetu — Home Appliance Service Coordination** with a
+    visible **Demo Mode** label and "no real calls" copy; internship/assignment text removed.
+  - Truthful service pills derived from `/api/health` + dashboard (PostgreSQL vs SQLite fallback;
+    MongoDB connected/unreachable/not configured; Gemini configured vs last live request
+    state; LangSmith tracing on/off; RAG semantic vs keyword fallback).
+  - Customer/technician info, call-flow checklist, decision trace, responsive/mobile layout,
+    loading/empty/error states, and escalation/MongoDB caveats.
+- **Deployment config:** production builds use `VITE_API_URL` or documented Render fallback and
+  do not contain a localhost API fallback; docs updated for Vercel/Render env vars, diagrams,
+  PostgreSQL schema, voice flow, and truthful checks.
+- **Verification in this pass (mocked/offline):**
+  - `python -m pytest backend/tests/test_audio_api.py -q --tb=short`: **9 passed**.
+  - `npm --prefix frontend test`: **50 passed, 0 failed**.
+  - `npm --prefix frontend run build`: **succeeded**; production bundle contains the Render API
+    URL and **no `127.0.0.1:8000` fallback**.
+  - Full backend suite and `git diff --check`: see `docs/test_results.md` (updated after this pass).
+- **Not verified by this pass (requires real run/action):**
+  - Deployed Vercel/Render sites still serve the previous build until explicitly redeployed;
+    production env values in hosting dashboards are not changed by this repo pass.
+  - Live browser microphone E2E after redeploy (especially Safari/iOS MP4/AAC capture) and live
+    Gemini audio transcription on Render; local Windows host cannot test Safari.
+  - Live MongoDB Atlas connectivity remains externally blocked by the server-side TLS rejection
+    recorded below; no workaround was applied.
+  - Live LangSmith traces of the new voice turn and a demo video were not generated here.
+
+> Historical notes below this point describe earlier passes and retain their original
+> timestamps/results; they are not re-verified by the current working-tree changes.
 
 ## Six Targeted Audit Fixes Completed
 

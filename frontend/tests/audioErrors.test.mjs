@@ -28,6 +28,39 @@ test("response error maps timeout when the server has no detail", async () => {
   );
 });
 
+test("structured backend audio errors use the stage message", async () => {
+  const response = new Response(
+    JSON.stringify({
+      detail: {
+        message: "Speech transcription timed out while contacting Gemini.",
+        stage: "transcription",
+        code: "transcription_timeout",
+      },
+    }),
+    { status: 504, headers: { "Content-Type": "application/json" } },
+  );
+
+  assert.equal(
+    await responseError(response, "Voice request failed."),
+    "Speech transcription timed out while contacting Gemini.",
+  );
+});
+
+test("response error maps size and unsupported-format statuses", async () => {
+  assert.match(
+    await responseError(new Response("", { status: 413 }), "Voice request failed."),
+    /too large/i,
+  );
+  assert.match(
+    await responseError(new Response("", { status: 415 }), "Voice request failed."),
+    /not supported/i,
+  );
+  assert.match(
+    await responseError(new Response("", { status: 422 }), "Voice request failed."),
+    /No speech was recognized/i,
+  );
+});
+
 test("microphone errors identify denied permission and missing devices", () => {
   assert.match(
     microphoneErrorMessage(new DOMException("denied", "NotAllowedError")),

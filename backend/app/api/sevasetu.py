@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from backend.app.agent.graph import build_dependencies, invoke_workflow
@@ -17,7 +17,13 @@ from backend.app.agent.prompts import (
     UNSUPPORTED_KB_HI,
     localized,
 )
-from backend.app.core.config import RAG_TOP_K, service_status
+from backend.app.core.config import (
+    GEMINI_AUDIO_MODEL,
+    GEMINI_MODEL,
+    MAX_AUDIO_BYTES,
+    RAG_TOP_K,
+    service_status,
+)
 from backend.app.database.db import get_db
 from backend.app.models.models import Customer, Visit
 from backend.app.repositories.mongo_repository import (
@@ -31,7 +37,14 @@ from backend.app.schemas.schemas import (
     SimulationTurnRequest,
 )
 from backend.app.services import scheduling_service as scheduling
-from backend.app.services.gemini_service import GeminiService
+from backend.app.services.audio_validation import (
+    AudioValidationError,
+    is_supported_audio_mime,
+    parse_audio_mime,
+    validate_audio,
+)
+from backend.app.services.gemini_service import GeminiService, TranscriptionError
+from backend.app.services.runtime_status import gemini_runtime_snapshot
 
 LOGGER = logging.getLogger("sevasetu.api")
 
@@ -39,6 +52,146 @@ router = APIRouter(prefix="/api", tags=["sevasetu"])
 
 _SESSIONS: dict[str, dict[str, Any]] = {}
 _SESSION_LOCK = threading.RLock()
+_REQUIRED_TABLES = {
+    "customers",
+    "technicians",
+    "visits",
+    "technician_slots",
+    "waiting_list",
+    "call_responses",
+    "final_schedule",
+}
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _error_detail(message: str, *, stage: str, code: str) -> dict[str, str]:
+    return {"message": message, "stage": stage, "code": code}
+
+
+def _tables_ready(db: Session) -> bool:
+    try:
+        existing = set(inspect(db.get_bind()).get_table_names())
+    except Exception:
+        return False
+    return _REQUIRED_TABLES.issubset(existing)
+
+
+def _gemini_status() -> dict[str, Any]:
+    status = service_status()
+    return {
+        "configured": status.gemini_configured,
+        "model": GEMINI_MODEL,
+        "audio_model": GEMINI_AUDIO_MODEL,
+        "last_request": gemini_runtime_snapshot(),
+    }
+
+
+def _session_language(session_id: str) -> str:
+    with _SESSION_LOCK:
+        session = _SESSIONS.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Simulation session not found.")
+        return str(session.get("language") or "en")
+
+
+async def _read_audio_upload_bounded(audio: UploadFile, max_bytes: int) -> bytes:
+    """Read an upload in bounded chunks and reject oversized payloads early."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await audio.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                limit_mb = f"{max_bytes / (1024 * 1024):g}"
+                raise HTTPException(
+                    status_code=413,
+                    detail=_error_detail(
+                        f"The recording exceeds the {limit_mb} MB size limit.",
+                        stage="upload",
+                        code="audio_too_large",
+                    ),
+                )
+            chunks.append(chunk)
+    finally:
+        try:
+            await audio.close()
+        except Exception:
+            pass
+    return b"".join(chunks)
+
+
+async def _transcribe_audio_upload(audio: UploadFile) -> tuple[str, str, int]:
+    """Validate and transcribe one upload, mapping each failure to its stage."""
+    declared = parse_audio_mime(audio.content_type)
+    if not declared or not is_supported_audio_mime(declared):
+        try:
+            await audio.close()
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=415,
+            detail=_error_detail(
+                "Unsupported audio format. Record again in a supported browser format "
+                "or continue by text.",
+                stage="upload",
+                code="unsupported_audio_format",
+            ),
+        )
+
+    audio_bytes = await _read_audio_upload_bounded(audio, MAX_AUDIO_BYTES)
+    try:
+        validate_audio(audio_bytes, declared, max_bytes=MAX_AUDIO_BYTES)
+    except AudioValidationError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=_error_detail(str(error), stage=error.stage, code=error.code),
+        ) from error
+
+    service = GeminiService()
+    if not service.configured():
+        raise HTTPException(
+            status_code=503,
+            detail=_error_detail(
+                "Speech transcription requires GEMINI_API_KEY. "
+                "Continue with text simulation instead.",
+                stage="transcription",
+                code="gemini_not_configured",
+            ),
+        )
+
+    try:
+        transcript = service.transcribe(
+            audio_bytes,
+            declared,
+            context="SevaSetu AI appliance repair call.",
+        )
+    except AudioValidationError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=_error_detail(str(error), stage=error.stage, code=error.code),
+        ) from error
+    except TranscriptionError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=_error_detail(str(error), stage=error.stage, code=error.code),
+        ) from error
+    except Exception as error:  # never leak provider payloads or raw audio
+        LOGGER.warning(
+            "Unexpected speech transcription failure error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=_error_detail(
+                "Speech transcription failed. Please retry or continue by text.",
+                stage="transcription",
+                code="transcription_failed",
+            ),
+        ) from error
+    return transcript, declared, len(audio_bytes)
 
 
 def clear_sessions() -> None:
@@ -82,15 +235,22 @@ def health(db: Session = Depends(get_db), mongo: MongoRepository = Depends(get_m
         "database": {
             "postgresql_configured": status.postgres_configured,
             "sql_fallback_active": status.sql_fallback_active,
-            "tables_ready": bool(db.scalar(select(Visit).limit(1)) is not None),
+            "tables_ready": _tables_ready(db),
         },
         "mongodb": {
             "configured": status.mongodb_configured,
             "reachable": mongo.ping() if status.mongodb_configured else False,
         },
-        "gemini": {"configured": status.gemini_configured},
+        "gemini": _gemini_status(),
         "langsmith": {"tracing": status.langsmith_tracing, "project": "SevaSetuAI"},
-        "rag": {"semantic": status.rag_semantic},
+        "rag": {
+            "semantic": status.rag_semantic,
+            "mode": "semantic" if status.rag_semantic else "keyword_fallback",
+        },
+        "audio": {
+            "max_upload_bytes": MAX_AUDIO_BYTES,
+            "supported_formats": "wav, webm, ogg, mp4/m4a, mp3/mpeg, aac",
+        },
     }
 
 
@@ -101,12 +261,22 @@ def dashboard(
 ):
     data = scheduling.dashboard_data(db)
     status = service_status()
+    mongo_reachable = (
+        mongo.ping() if status.mongodb_configured else False
+    )
+    gemini = _gemini_status()
     data["services"] = {
         "postgresql_configured": status.postgres_configured,
         "sql_fallback_active": status.sql_fallback_active,
         "mongodb_configured": status.mongodb_configured,
-        "mongodb_escalations": mongo.get_escalations() if status.mongodb_configured else [],
+        "mongodb_reachable": mongo_reachable,
+        "mongodb_escalations": (
+            mongo.get_escalations() if mongo_reachable else []
+        ),
         "gemini_configured": status.gemini_configured,
+        "gemini_model": gemini["model"],
+        "gemini_audio_model": gemini["audio_model"],
+        "gemini_last_request": gemini["last_request"],
         "llm_mode": "gemini" if status.gemini_configured else "offline_rule_based",
         "langsmith_tracing": status.langsmith_tracing,
         "rag_semantic": status.rag_semantic,
@@ -252,6 +422,30 @@ def simulation_turn(
     }
 
 
+@router.post("/simulation/transcribe")
+async def simulation_transcribe(
+    session_id: str = Form(...),
+    language: str = Form("en"),
+    audio: UploadFile = File(...),
+):
+    """Transcribe one voice recording and return the recognized text only.
+
+    The frontend calls this before `/api/simulation/turn` so the customer can
+    see the recognized Hindi/English transcript while the agent processes the
+    same text through the existing LangGraph workflow.
+    """
+    session_language = _session_language(session_id)
+    language_used = language if language in {"en", "hi"} else session_language
+    transcript, declared_mime, size_bytes = await _transcribe_audio_upload(audio)
+    return {
+        "session_id": session_id,
+        "language": language_used,
+        "transcribed_text": transcript,
+        "input_mime_type": declared_mime,
+        "size_bytes": size_bytes,
+    }
+
+
 @router.post("/simulation/audio")
 async def simulation_audio_turn(
     session_id: str = Form(...),
@@ -261,35 +455,21 @@ async def simulation_audio_turn(
     mongo: MongoRepository = Depends(get_mongo_dependency),
 ):
     """Optional speech input: transcribe with Gemini, then run the same text turn."""
-    with _SESSION_LOCK:
-        if session_id not in _SESSIONS:
-            raise HTTPException(status_code=404, detail="Simulation session not found.")
-    audio_bytes = await audio.read()
-    service = GeminiService()
-    if not service.configured():
-        raise HTTPException(
-            status_code=503,
-            detail="Speech transcription requires GEMINI_API_KEY; use text simulation instead.",
-        )
-    try:
-        transcript = service.transcribe(
-            audio_bytes,
-            audio.content_type or "audio/wav",
-            context="SevaSetu AI appliance repair call.",
-        )
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except RuntimeError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
+    session_language = _session_language(session_id)
+    language_used = language if language in {"en", "hi"} else session_language
+    transcript, declared_mime, size_bytes = await _transcribe_audio_upload(audio)
 
     payload = SimulationTurnRequest(
         session_id=session_id,
         input_type="text",
         value=transcript,
-        language=language if language in {"en", "hi"} else None,
+        language=language_used,
     )
     response = simulation_turn(payload, db, mongo)
     response["transcribed_text"] = transcript
+    response["transcription_language"] = language_used
+    response["audio_mime_type"] = declared_mime
+    response["audio_size_bytes"] = size_bytes
     return response
 
 

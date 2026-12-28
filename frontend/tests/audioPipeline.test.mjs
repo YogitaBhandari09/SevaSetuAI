@@ -6,6 +6,10 @@ import {
   createAudioUploadForm,
   decodeAudioBase64,
   encodePcm16Wav,
+  getRecordingSupport,
+  isServerSupportedAudioMime,
+  prepareRecordingForUpload,
+  selectRecordingMimeType,
 } from "../src/audioPipeline.js";
 
 test("browser recording is normalized to a valid PCM16 WAV upload", async () => {
@@ -80,4 +84,84 @@ test("audio event base64 decodes to the original bytes with the provider MIME ty
     () => audioDataUrl({ audio_base64: "UklGRmRlbW8=", mime_type: "text/plain" }),
     /unsupported audio format/i,
   );
+});
+
+test("webm recordings upload directly without WAV conversion", async () => {
+  let converted = false;
+  const blob = new Blob(["webm-bytes".repeat(20)], { type: "audio/webm;codecs=opus" });
+  const prepared = await prepareRecordingForUpload(blob, {
+    convertToWav: async () => {
+      converted = true;
+      return new Blob(["wav"], { type: "audio/wav" });
+    },
+  });
+
+  assert.equal(converted, false);
+  assert.equal(prepared.converted, false);
+  assert.equal(prepared.mimeType, "audio/webm");
+  assert.equal(prepared.blob.type, "audio/webm");
+
+  const form = createAudioUploadForm("session-1", "hi", prepared.blob, prepared.mimeType);
+  const uploaded = form.get("audio");
+  assert.equal(uploaded.name, "guest-recording.webm");
+  assert.equal(uploaded.type, "audio/webm");
+});
+
+test("Safari mp4/m4a recordings upload directly without conversion", async () => {
+  for (const mime of ["audio/mp4", "audio/mp4;codecs=mp4a.40.2", "audio/x-m4a", "audio/m4a"]) {
+    assert.equal(isServerSupportedAudioMime(mime), true);
+    const blob = new Blob(["mp4-bytes".repeat(20)], { type: mime });
+    const prepared = await prepareRecordingForUpload(blob, {
+      convertToWav: async () => {
+        throw new Error("should not convert");
+      },
+    });
+    assert.equal(prepared.converted, false);
+    assert.equal(prepared.mimeType, mime.split(";")[0]);
+    assert.equal(prepared.blob.type, mime.split(";")[0]);
+  }
+});
+
+test("unsupported browser formats fall back to WAV conversion", async () => {
+  const blob = new Blob(["unknown-format".repeat(20)], { type: "audio/x-unknown" });
+  const prepared = await prepareRecordingForUpload(blob, {
+    convertToWav: async () => encodePcm16Wav(new Float32Array([0, 0.25]), 16000),
+  });
+  assert.equal(prepared.converted, true);
+  assert.equal(prepared.mimeType, "audio/wav");
+  assert.equal(prepared.blob.type, "audio/wav");
+});
+
+test("empty, too-short, and oversized recordings are rejected before upload", async () => {
+  await assert.rejects(
+    () => prepareRecordingForUpload(new Blob([])),
+    /No audio was captured/,
+  );
+  await assert.rejects(
+    () => prepareRecordingForUpload(new Blob(["tiny"], { type: "audio/webm" }), { minBytes: 100 }),
+    /too short/i,
+  );
+  await assert.rejects(
+    () => prepareRecordingForUpload(new Blob(["x".repeat(200)], { type: "audio/webm" }), { maxBytes: 100 }),
+    /too large/i,
+  );
+});
+
+test("browser MIME selection picks the first supported recording format", () => {
+  const candidates = [];
+  const selected = selectRecordingMimeType((mime) => {
+    candidates.push(mime);
+    return mime === "audio/mp4";
+  });
+  assert.equal(selected, "audio/mp4");
+  assert.equal(candidates[0], "audio/webm;codecs=opus");
+  assert.equal(selectRecordingMimeType(() => false), "");
+  assert.equal(selectRecordingMimeType(undefined), "");
+});
+
+test("recording support reports insecure context, missing APIs, and success", () => {
+  assert.equal(getRecordingSupport({ isSecureContext: false, mediaDevices: {}, MediaRecorder: function () {} }).code, "insecure_context");
+  assert.equal(getRecordingSupport({ isSecureContext: true, mediaDevices: null, MediaRecorder: function () {} }).code, "no_get_user_media");
+  assert.equal(getRecordingSupport({ isSecureContext: true, mediaDevices: { getUserMedia: () => {} }, MediaRecorder: null }).code, "no_media_recorder");
+  assert.equal(getRecordingSupport({ isSecureContext: true, mediaDevices: { getUserMedia: () => {} }, MediaRecorder: function () {} }).supported, true);
 });

@@ -15,6 +15,11 @@ from backend.app.agent.prompts import EXTRACTION_SYSTEM_PROMPT, FAQ_ANSWER_SYSTE
 from backend.app.ai.offline_extractor import extract_offline
 from backend.app.core.config import GEMINI_API_KEY, GEMINI_MODEL
 from backend.app.schemas.schemas import RepairExtraction
+from backend.app.services.runtime_status import (
+    record_gemini_failure,
+    record_gemini_success,
+)
+from shared.gemini_runtime import gemini_error_category
 
 LOGGER = logging.getLogger("sevasetu.llm")
 
@@ -69,13 +74,16 @@ class SevaSetuLLM:
                 SystemMessage(content=EXTRACTION_SYSTEM_PROMPT),
                 HumanMessage(content=prompt),
             ])
-            return RepairExtraction.model_validate(result)
+            validated = RepairExtraction.model_validate(result)
         except Exception as error:
+            record_gemini_failure("structured_extraction", gemini_error_category(error))
             LOGGER.warning(
                 "Gemini structured extraction failed (category=%s); no facts invented.",
-                type(error).__name__,
+                gemini_error_category(error),
             )
             raise
+        record_gemini_success("structured_extraction")
+        return validated
 
     def answer_faq(
         self, question: str, context_chunks: list[dict[str, str]], language: str
@@ -102,10 +110,15 @@ class SevaSetuLLM:
             text = str(getattr(response, "content", "")).strip()
             if not text:
                 raise RuntimeError("Empty FAQ response")
-            return text
         except Exception as error:
-            LOGGER.warning("Gemini FAQ generation failed (category=%s).", type(error).__name__)
+            record_gemini_failure("faq_generation", gemini_error_category(error))
+            LOGGER.warning(
+                "Gemini FAQ generation failed (category=%s).",
+                gemini_error_category(error),
+            )
             raise
+        record_gemini_success("faq_generation")
+        return text
 
 
 def _source_aware_fallback(

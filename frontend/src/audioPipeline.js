@@ -1,3 +1,105 @@
+export const MAX_AUDIO_UPLOAD_BYTES = 8 * 1024 * 1024;
+export const MIN_AUDIO_UPLOAD_BYTES = 100;
+export const MAX_RECORDING_DURATION_MS = 60_000;
+export const MIN_RECORDING_DURATION_MS = 500;
+
+// Ordered from the most widely supported compact speech format to Safari's MP4/AAC.
+export const RECORDING_MIME_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4;codecs=mp4a.40.2",
+  "audio/mp4",
+  "audio/ogg;codecs=opus",
+  "audio/ogg",
+];
+
+const SERVER_SUPPORTED_AUDIO_TYPES = new Set([
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/aac",
+]);
+
+const EXTENSION_BY_MIME = {
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/webm": "webm",
+  "audio/ogg": "ogg",
+  "audio/mp4": "m4a",
+  "audio/m4a": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/aac": "aac",
+};
+
+export function parseBaseMime(mimeType) {
+  return String(mimeType || "").split(";", 1)[0].trim().toLowerCase();
+}
+
+export function isServerSupportedAudioMime(mimeType) {
+  return SERVER_SUPPORTED_AUDIO_TYPES.has(parseBaseMime(mimeType));
+}
+
+export function selectRecordingMimeType(isTypeSupported) {
+  if (typeof isTypeSupported !== "function") return "";
+  for (const candidate of RECORDING_MIME_CANDIDATES) {
+    try {
+      if (isTypeSupported(candidate)) return candidate;
+    } catch {
+      // Try the next candidate if a browser throws for a probed type.
+    }
+  }
+  return "";
+}
+
+export function getRecordingSupport(env = {}) {
+  const secureContext = env.isSecureContext ?? globalThis.isSecureContext;
+  const mediaDevices = env.mediaDevices ?? globalThis.navigator?.mediaDevices;
+  const Recorder = env.MediaRecorder ?? globalThis.MediaRecorder;
+
+  if (secureContext === false) {
+    return {
+      supported: false,
+      code: "insecure_context",
+      message:
+        "Microphone access requires a secure HTTPS connection (or localhost). " +
+        "Open the deployed HTTPS site or continue by text.",
+    };
+  }
+  if (!mediaDevices || typeof mediaDevices.getUserMedia !== "function") {
+    return {
+      supported: false,
+      code: "no_get_user_media",
+      message:
+        "This browser does not expose microphone capture. Use a current Chrome, Edge, " +
+        "Firefox or Safari over HTTPS, or continue by text.",
+    };
+  }
+  if (typeof Recorder !== "function") {
+    return {
+      supported: false,
+      code: "no_media_recorder",
+      message:
+        "This browser does not support MediaRecorder audio capture. " +
+        "Please continue with text input.",
+    };
+  }
+  return {
+    supported: true,
+    code: "ok",
+    message: "Microphone recording is available in this browser.",
+  };
+}
+
 export function createAudioUploadForm(
   sessionId,
   language,
@@ -5,22 +107,61 @@ export function createAudioUploadForm(
   recordingType,
   { voiceMode = true } = {},
 ) {
-  if (!blob.size) {
+  if (!blob || !blob.size) {
     throw new Error("No audio was captured. Please try recording again.");
   }
 
-  const normalizedType = recordingType.toLowerCase();
-  const extension = normalizedType.includes("mp4") ? "m4a"
-    : normalizedType.includes("ogg") ? "ogg"
-      : normalizedType.includes("mpeg") ? "mp3"
-        : normalizedType.includes("wav") ? "wav"
-          : "webm";
+  const baseType = parseBaseMime(recordingType || blob.type || "audio/webm");
+  const extension = EXTENSION_BY_MIME[baseType] || "webm";
+  const uploadBlob = blob.type
+    ? blob
+    : new Blob([blob], { type: baseType });
   const form = new FormData();
   form.append("session_id", sessionId);
   form.append("language", language);
   form.set("voice_mode", voiceMode ? "true" : "false");
-  form.append("audio", blob, `guest-recording.${extension}`);
+  form.append("audio", uploadBlob, `guest-recording.${extension}`);
   return form;
+}
+
+/**
+ * Upload the browser recording directly when its format is already accepted by
+ * the backend/Gemini. Only convert to PCM16 WAV as a fallback for an
+ * unrecognised browser MIME type.
+ */
+export async function prepareRecordingForUpload(
+  blob,
+  {
+    maxBytes = MAX_AUDIO_UPLOAD_BYTES,
+    minBytes = MIN_AUDIO_UPLOAD_BYTES,
+    convertToWav = recordingToWavBlob,
+  } = {},
+) {
+  if (!blob || !blob.size) {
+    throw new Error("No audio was captured. Please try recording again.");
+  }
+  if (blob.size < minBytes) {
+    throw new Error("The recording is too short. Please speak for at least a second and retry.");
+  }
+  if (blob.size > maxBytes) {
+    throw new Error("The recording is too large. Please record a shorter message.");
+  }
+
+  const rawMime = parseBaseMime(blob.type || "audio/webm");
+  if (isServerSupportedAudioMime(rawMime)) {
+    const uploadBlob = new Blob([blob], { type: rawMime });
+    return { blob: uploadBlob, mimeType: rawMime, converted: false };
+  }
+
+  const wav = await convertToWav(blob);
+  if (!wav || !wav.size) {
+    throw new Error("No audio was captured. Please try recording again.");
+  }
+  if (wav.size > maxBytes) {
+    throw new Error("The recording is too large. Please record a shorter message.");
+  }
+  const wavBlob = wav.type === "audio/wav" ? wav : new Blob([wav], { type: "audio/wav" });
+  return { blob: wavBlob, mimeType: "audio/wav", converted: true };
 }
 
 const TARGET_SAMPLE_RATE = 16000;

@@ -38,16 +38,20 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+PRODUCTION_FRONTEND_ORIGIN = "https://seva-setu-ai-plum.vercel.app"
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(dict.fromkeys([
         FRONTEND_URL.rstrip("/"),
+        PRODUCTION_FRONTEND_ORIGIN,
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ])),
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Accept"],
+    allow_headers=["Content-Type", "Accept", "Accept-Language"],
+    max_age=600,
 )
 
 

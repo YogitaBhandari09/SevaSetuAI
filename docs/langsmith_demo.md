@@ -69,4 +69,6 @@ Note: `invoke_workflow` catches the exception, logs it, and returns a `human_rev
 3. Filter by **Error** status (or open the `CALL-ERR-DEMO` run) to inspect the **failed** trace:
    - Confirm the `load_customer_and_visit` child span displays the `ValueError: Visit 999999 not found.` exception and stack trace.
    - Confirm the outer `invoke_workflow` span captured the safe `human_review` containment response.
-4. No remote trace IDs are pre-populated in this repository; record actual trace URLs/IDs only after running with live credentials.
+4. No remote trace URLs or IDs are pre-populated, generated, or fabricated in this repository;
+   record actual trace URLs/IDs only after running with live credentials and observing them in
+   the LangSmith dashboard. A demo video is also not included; record one only from a real run.

@@ -21,7 +21,7 @@ variable names read by the source code. All names below were verified from
 | `GEMINI_API_KEY` | empty | Required for live Gemini calls; without it, extraction uses a clearly labelled offline rule-based fallback and FAQ answers quote retrieved KB text only. |
 | `GEMINI_MODEL` | `gemini-3.5-flash` | Model used by `ChatGoogleGenerativeAI.with_structured_output(RepairExtraction)` and LangChain FAQ generation. Fallback aliases: `GEMINI_TEXT_MODEL`. |
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Used by `GeminiEmbeddingProvider` for ChromaDB semantic RAG when `RAG_USE_SEMANTIC=true`. |
-| `GEMINI_AUDIO_MODEL` | `GEMINI_MODEL` | Audio transcription model in `GeminiService`. Fallback alias: `GEMINI_TEXT_MODEL`. |
+| `GEMINI_AUDIO_MODEL` | `gemini-3.5-flash` | Audio transcription model in `GeminiService`; must be an audio-capable Gemini model. Default is overridable via env; alias fallback: `GEMINI_TEXT_MODEL`. |
 | `GEMINI_REQUEST_TIMEOUT_MS` | `30000` (shared runtime default `45000`) | HTTP timeout in ms for `shared/gemini_runtime.create_gemini_client`. |
 | `GEMINI_MAX_ATTEMPTS` | `2` | Bounded retries configured in config (runtime helper also reads `GEMINI_REQUEST_TIMEOUT_MS`). |
 
@@ -61,14 +61,14 @@ Indexes are initialized idempotently by `MongoRepository.ensure_indexes()`, incl
 
 | Variable | Default in code | Purpose |
 |---|---|---|
-| `FRONTEND_URL` | `http://localhost:5173` | Allowed CORS origin for the backend. |
-| `VITE_API_URL` | `http://127.0.0.1:8000` | Read by Vite from `frontend/.env` (or shell env) to locate the backend API. |
+| `FRONTEND_URL` | `http://localhost:5173` | Allowed CORS origin for the backend. Set to `https://seva-setu-ai-plum.vercel.app` on Render; the backend allowlist also includes that production Vercel origin and local dev origins (`http://localhost:5173`, `http://127.0.0.1:5173`). |
+| `VITE_API_URL` | `http://127.0.0.1:8000` in dev; production build falls back to `https://sevasetu-ai-api.onrender.com` when unset | Read by Vite from `frontend/.env` (or shell env) to locate the backend API. Production builds never silently call localhost. Set `VITE_API_URL=https://sevasetu-ai-api.onrender.com` in Vercel. |
 | `ENVIRONMENT` | `development` | Free-form environment label. |
 | `RAG_USE_SEMANTIC` | `false` | Enables ChromaDB + Gemini embeddings; `false` uses deterministic lexical source-aware retrieval. |
 | `RAG_TOP_K` | `3` | Number of knowledge chunks retrieved (1–8). |
 | `RAG_MIN_SCORE` | `0.18` | Minimum lexical relevance score. |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Sliding-window API rate limit per client IP. |
-| `MAX_AUDIO_BYTES` | `8388608` | Maximum uploaded audio size. |
+| `MAX_AUDIO_BYTES` | `8388608` | Maximum uploaded audio size (bytes), enforced during bounded chunk reads and audio validation. Browser WebM/Ogg/MP4/M4A/WAV/MP3/AAC uploads are accepted; WAV conversion is only a frontend fallback for unrecognized browser MIME types. |
 | `FOLLOW_UP_MAX_ATTEMPTS` | `2` | No-answer attempts before human escalation. |
 
 ---
@@ -169,9 +169,38 @@ Expected with live integrations:
 Run tests (uses isolated in-memory SQLite, mocked LLM and in-memory Mongo test double — no paid API calls):
 
 ```powershell
-python -m pytest -q
-cd frontend; npm test
+python -m pytest backend/tests/test_audio_api.py -q --tb=short
+python -m pytest backend/tests/test_mandatory_cases.py backend/tests/test_rag_and_mongo.py backend/tests/test_scheduling_and_api.py backend/tests/test_gemini_model_config.py -q --tb=short
+npm --prefix frontend test
+npm --prefix frontend run build
 ```
+
+### Voice flow verification checklist
+
+- `GET /api/health` reports `audio.max_upload_bytes`, `gemini.audio_model`, and
+  `gemini.last_request.state` (`no_calls_yet` / `ok` / `failed`).
+- In a browser on HTTPS (or localhost), start a simulated call, select **Record voice message**,
+  allow microphone permission, speak in English or Hindi, then select **Stop & transcribe**.
+- The UI should show `Ready → Recording → Uploading → Transcribing → Processing →
+  Completed/Error`, then the **Recognized voice input** card with the transcript, followed by the
+  agent reply and decision trace from the same LangGraph workflow.
+- Stage failures map to distinct responses: `413` audio too large (stage `upload`), `415`
+  unsupported MIME (stage `upload`), `400` too short / invalid content, `503` Gemini not
+  configured or unavailable, `429` quota exhausted, `504` transcription timeout, `422` empty
+  transcript, `502` provider failure (stage `transcription`). The UI keeps the real recognized
+  transcript for retry if the subsequent turn fails and never inserts fake speech text.
+
+### Deployment configuration (manual; not applied by this repo)
+
+| Where | Variable | Value |
+|---|---|---|
+| Vercel (frontend production build) | `VITE_API_URL` | `https://sevasetu-ai-api.onrender.com` |
+| Render (backend service) | `FRONTEND_URL` | `https://seva-setu-ai-plum.vercel.app` |
+
+The backend CORS allowlist includes the Vercel production origin, `FRONTEND_URL`, and localhost
+dev origins, with `GET`, `POST`, `OPTIONS` and `Content-Type`, `Accept`, `Accept-Language`
+headers (sufficient for JSON and multipart audio uploads). After changing hosting env vars,
+redeploy/restart the affected service. Never commit secrets.
 
 ---
 
@@ -183,7 +212,8 @@ cd frontend; npm test
    ```powershell
    python scripts/demo_langsmith_traces.py
    ```
-   Or drive a real simulation turn through `/api/simulation/start` and `/api/simulation/turn`.
+   Or drive a real simulation turn through `/api/simulation/start` and `/api/simulation/turn`
+   (or `/api/simulation/transcribe` followed by `/api/simulation/turn` for voice input).
 3. Generate a genuine failed trace (child node raises `ValueError`):
    ```powershell
    python -c "from backend.app.agent.graph import invoke_workflow, build_dependencies; from backend.app.database.db import SessionLocal; db = SessionLocal(); invoke_workflow({'session_id':'ERR-DEMO','call_id':'CALL-ERR-DEMO','visit_id':999999,'language':'en','input_type':'text','user_input':'confirm','stage':'calling','transcript':[],'dependencies':build_dependencies(db)})"
