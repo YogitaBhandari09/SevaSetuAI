@@ -52,13 +52,14 @@ class MongoRepository:
         self._client = client
         self._db = None
         self._indexes_ready = False
+        self._indexing_in_progress = False  # Guard: prevents recursion while allowing retries after failure
         self._warned_unconfigured = False
 
     def configured(self) -> bool:
         return bool(self.uri or self._client is not None)
 
-    @property
-    def db(self):
+    def _get_database(self):
+        """Lazily resolve the configured database without triggering index setup."""
         if not self.configured():
             return None
         if self._db is None:
@@ -68,12 +69,26 @@ class MongoRepository:
                     serverSelectionTimeoutMS=MONGODB_SERVER_SELECTION_TIMEOUT_MS,
                 )
             self._db = self._client[self.db_name]
-        if not self._indexes_ready:
-            self.ensure_indexes()
         return self._db
 
+    @property
+    def db(self):
+        database = self._get_database()
+        if (
+            database is not None
+            and not self._indexes_ready
+            and not self._indexing_in_progress
+        ):
+            self._indexing_in_progress = True
+            try:
+                self.ensure_indexes()
+            finally:
+                self._indexing_in_progress = False
+        return database
+
     def ensure_indexes(self) -> None:
-        database = self.db
+        self._get_database()  # Ensure client and _db are initialized
+        database = self._db  # Use _db directly, never self.db, to avoid recursion
         if database is None:
             return
         try:
@@ -89,15 +104,21 @@ class MongoRepository:
             database["escalations"].create_index([("visit_id", ASCENDING), ("status", ASCENDING)])
             database["escalations"].create_index([("reason_category", ASCENDING)])
             database["escalations"].create_index([("created_at", DESCENDING)])
-            self._indexes_ready = True
+            self._indexes_ready = True  # Only set True after successful creation
         except PyMongoError as error:
             LOGGER.warning("MongoDB index creation failed: %s", type(error).__name__)
 
     def ping(self) -> bool:
+        """Read-only connectivity check. Does not create indexes or collections."""
         if not self.configured():
             return False
         try:
-            self.db.command("ping")
+            # Use _get_database() instead of self.db to avoid triggering
+            # ensure_indexes() — ping must remain a read-only connectivity check.
+            database = self._get_database()
+            if database is None:
+                return False
+            database.command("ping")
             return True
         except PyMongoError as error:
             LOGGER.warning("MongoDB ping failed: %s", type(error).__name__)

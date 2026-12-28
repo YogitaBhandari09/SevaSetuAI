@@ -10,10 +10,27 @@ Set these in your local `.env` (never commit real keys):
 
 ```env
 LANGSMITH_API_KEY=your_langsmith_api_key
+LANGSMITH_WORKSPACE_ID=your_workspace_uuid
 LANGSMITH_PROJECT=SevaSetuAI
 LANGSMITH_TRACING=true
-LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com
 ```
+
+`LANGSMITH_ENDPOINT` must match the hostname shown in your LangSmith browser URL:
+
+| Browser hostname | API endpoint |
+|---|---|
+| `smith.langchain.com` (US) | `https://api.smith.langchain.com` |
+| `eu.smith.langchain.com` (EU) | `https://eu.api.smith.langchain.com` |
+| `apac.smith.langchain.com` (APAC) | `https://apac.api.smith.langchain.com` |
+| AWS-dedicated deployment | `https://aws.api.smith.langchain.com` |
+
+Key prefixes identify the token type (`lsv2_pt` = personal token, `lsv2_sk` = service key).
+The installed LangSmith SDK (`0.14.17`) reads `LANGSMITH_WORKSPACE_ID` and sends the
+`X-Tenant-Id` header automatically; do not invent custom authorization headers. If the
+workspace ID is omitted, the token's default workspace is used. On HTTP 403, verify the
+endpoint region, workspace membership/ID, key active status, and any organization IP
+allowlist before regenerating keys.
 
 Verify the environment is active before running:
 
@@ -45,7 +62,7 @@ Note: `invoke_workflow` catches the exception, logs it, and returns a `human_rev
 
 ## 4. Verifying both traces in the LangSmith dashboard
 
-1. Open LangSmith (`https://smith.langchain.com`) and select the project matching `LANGSMITH_PROJECT` (`SevaSetuAI`).
+1. Open your LangSmith browser URL (the hostname matching `LANGSMITH_ENDPOINT`) and select the project matching `LANGSMITH_PROJECT` (`SevaSetuAI`).
 2. Locate the **successful** `sevasetu_call_workflow` runs and inspect:
    - Child node spans traversed (`load_customer_and_visit`, `calling_agent`, `detail_collection_agent`, `validate_extracted_details`, `human_handoff_node`, `decision_agent`, `persist_and_end`).
    - Structured extraction payload, validation status, and `decision_reason`.

@@ -51,7 +51,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = (
     os.getenv("GEMINI_MODEL")
     or os.getenv("GEMINI_TEXT_MODEL")
-    or "gemini-2.5-flash"
+    or "gemini-3.5-flash"
 ).strip()
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").strip()
 GEMINI_AUDIO_MODEL = (
@@ -62,16 +62,23 @@ GEMINI_MAX_ATTEMPTS = _env_int("GEMINI_MAX_ATTEMPTS", 2, 1, 5)
 
 # --- LangSmith tracing ---
 LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY", "").strip()
+LANGSMITH_WORKSPACE_ID = os.getenv("LANGSMITH_WORKSPACE_ID", "").strip()
 LANGSMITH_PROJECT = os.getenv("LANGSMITH_PROJECT", "SevaSetuAI").strip() or "SevaSetuAI"
 LANGSMITH_TRACING = _env_bool("LANGSMITH_TRACING", bool(LANGSMITH_API_KEY))
-LANGSMITH_ENDPOINT = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com").strip()
+LANGSMITH_ENDPOINT = os.getenv(
+    "LANGSMITH_ENDPOINT", "https://aws.api.smith.langchain.com"
+).strip()
 
 # Configure LangSmith via standard environment variables so LangChain and
 # LangGraph automatically emit traces when credentials are available.
+# The LangSmith SDK reads LANGSMITH_WORKSPACE_ID and sends X-Tenant-Id for
+# personal tokens and workspace-scoped service keys; no custom auth headers.
 if LANGSMITH_API_KEY:
     os.environ["LANGSMITH_API_KEY"] = LANGSMITH_API_KEY
     os.environ["LANGSMITH_PROJECT"] = LANGSMITH_PROJECT
     os.environ["LANGSMITH_ENDPOINT"] = LANGSMITH_ENDPOINT
+    if LANGSMITH_WORKSPACE_ID:
+        os.environ["LANGSMITH_WORKSPACE_ID"] = LANGSMITH_WORKSPACE_ID
     if LANGSMITH_TRACING:
         os.environ["LANGSMITH_TRACING"] = "true"
 

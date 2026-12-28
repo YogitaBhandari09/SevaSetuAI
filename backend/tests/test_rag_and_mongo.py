@@ -63,6 +63,48 @@ def test_mongo_repository_unconfigured_does_not_substitute_postgres():
     assert repo.get_escalations() == []
 
 
+def test_mongo_repository_initializes_indexes_without_recursion():
+    class _FakeCollection:
+        def __init__(self):
+            self.created = []
+
+        def create_index(self, keys, unique=False):
+            self.created.append((keys, unique))
+            return "idx"
+
+    class _FakeDatabase:
+        def __init__(self):
+            self.collections = {name: _FakeCollection() for name in MongoRepository.COLLECTIONS}
+            self.commands = []
+
+        def __getitem__(self, name):
+            return self.collections[name]
+
+        def command(self, command):
+            self.commands.append(command)
+            return {"ok": 1}
+
+    class _FakeClient:
+        def __init__(self, database):
+            self.database = database
+
+        def __getitem__(self, _name):
+            return self.database
+
+    database = _FakeDatabase()
+    repo = MongoRepository(
+        uri="mongodb://localhost:27017", db_name="sevasetu_ai", client=_FakeClient(database)
+    )
+    assert repo.ping() is True
+    assert database.commands == ["ping"]
+    assert repo.db is database
+    transcripts = database.collections["call_transcripts"].created
+    assert transcripts[0] == ([("call_id", 1), ("visit_id", 1)], True)
+    assert sum(len(c.created) for c in database.collections.values()) == 10
+    _ = repo.db  # idempotent: indexes are created only once
+    assert sum(len(c.created) for c in database.collections.values()) == 10
+
+
 def test_mongo_repository_documents_and_escalation_query():
     repo = InMemoryMongoRepository()
     assert repo.configured() and repo.ping()
@@ -94,9 +136,10 @@ def test_env_files_have_no_hardcoded_keys():
             assert not value.strip() or "your_" in value.lower() or "localhost" in value.lower() or \
                 key in {"LANGSMITH_TRACING", "GEMINI_MODEL", "LANGSMITH_PROJECT", "MONGODB_DB",
                         "MONGODB_SERVER_SELECTION_TIMEOUT_MS", "FRONTEND_URL", "ENVIRONMENT",
-                        "GEMINI_EMBEDDING_MODEL", "GEMINI_AUDIO_MODEL", "GEMINI_REQUEST_TIMEOUT_MS",
-                        "GEMINI_MAX_ATTEMPTS", "LANGSMITH_ENDPOINT", "RAG_USE_SEMANTIC", "RAG_TOP_K",
-                        "RAG_MIN_SCORE", "RATE_LIMIT_PER_MINUTE", "FOLLOW_UP_MAX_ATTEMPTS"}
+                        "VITE_API_URL", "GEMINI_EMBEDDING_MODEL", "GEMINI_AUDIO_MODEL",
+                        "GEMINI_REQUEST_TIMEOUT_MS", "GEMINI_MAX_ATTEMPTS", "LANGSMITH_ENDPOINT",
+                        "RAG_USE_SEMANTIC", "RAG_TOP_K", "RAG_MIN_SCORE", "RATE_LIMIT_PER_MINUTE",
+                        "MAX_AUDIO_BYTES", "FOLLOW_UP_MAX_ATTEMPTS"}
     assert config.LANGSMITH_PROJECT == "SevaSetuAI"
 
 
